@@ -160,6 +160,14 @@ private:
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
 
+    // Aule signed session (CONFIG_DEVICE_SIGNED_SESSION): the room token /ota/session
+    // returned, in RAM only, reused for reconnects until the session's length has passed.
+    std::string session_token_;
+    int64_t session_expires_us_ = 0;
+    int64_t session_retry_after_us_ = 0;
+    bool EnsureSignedSession();
+    void ForgetSignedSession();
+
 
     // Event handlers
     void HandleStateChangedEvent();

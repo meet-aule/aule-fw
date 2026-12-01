@@ -1121,6 +1121,16 @@ config AUDIO_DEBUG_UDP_SERVER
     help
         UDP server address, format: IP:PORT, used to receive audio debugging data
 
+config DEVICE_SIGNED_SESSION
+    bool "Ask the OTA server for a signed voice session (Aule)"
+    default n
+    depends on SOC_HMAC_SUPPORTED
+    help
+        Before opening the voice channel, POST <OTA URL>session with a request signed
+        by the eFuse HMAC key (HMAC_KEY0) and use the room token it returns as the
+        WebSocket bearer, held in RAM only. For servers that implement Aule's device
+        contract (docs/ota.md, section 7); leave it off for any other server.
+
 config RECEIVE_CUSTOM_MESSAGE
     bool "Enable Custom Message Reception"
     default n

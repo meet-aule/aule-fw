@@ -8,6 +8,7 @@
 
 #include <esp_err.h>
 #include "board.h"
+#include "device_signing.h"
 #include "network_error.h"
 
 class Ota {
@@ -32,7 +33,11 @@ public:
     const std::string& GetFirmwareUrl() const { return firmware_url_; }
     const std::string& GetActivationMessage() const { return activation_message_; }
     const std::string& GetActivationCode() const { return activation_code_; }
-    std::string GetCheckVersionUrl();
+    static std::string GetCheckVersionUrl();
+
+    // Aule: a linked device asks <ota>/session for a voice session, signing
+    // "session:<serial>:<unix seconds>" with eFuse HMAC_KEY0 (docs/ota.md, section 7).
+    device_signing::SessionAnswer RequestSession();
 
 private:
     std::string activation_message_;
@@ -55,6 +60,7 @@ private:
     std::expected<std::vector<int>, std::string> ParseVersion(const std::string& version);
     bool IsNewVersionAvailable(const std::string& currentVersion, const std::string& newVersion);
     std::string GetActivationPayload();
+    bool SignWithDeviceKey(const std::string& message, std::string& hmac_hex);
     std::unique_ptr<Http> SetupHttp();
 };
 
