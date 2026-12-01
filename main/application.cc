@@ -1141,7 +1141,9 @@ void Application::HandleStateChangedEvent() {
             // otherwise wipe the status, emotion, and chat message.
             if (last_error_message_.empty()) {
                 display->SetStatus(Lang::Strings::STANDBY);
+#if !CONFIG_KEEP_LAST_REPLY_ON_IDLE
                 display->ClearChatMessages();  // Clear messages first
+#endif
                 display->SetEmotion(
                     "neutral");  // Then set emotion (wechat mode checks child count)
             }
