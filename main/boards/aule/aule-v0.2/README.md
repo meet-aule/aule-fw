@@ -7,7 +7,7 @@ Board support for [Aule](https://github.com/meet-aule/aule-hw), the open-source 
 | Feature | State |
 |---|---|
 | Audio power switch (Q1), codecs, amplifier | Implemented, not yet tested on hardware |
-| Talk button (SW1), status LED | Implemented, not yet tested on hardware |
+| Talk button (SW1): hold to talk, release to send; status LED | Implemented, not yet tested on hardware |
 | Hardware microphone mute (SW6) | Read at boot; the switch itself works without firmware |
 | E-ink display (UC8179) and GT911 touch | Not yet: next step |
 | Battery level, accelerometer wake | Not yet |

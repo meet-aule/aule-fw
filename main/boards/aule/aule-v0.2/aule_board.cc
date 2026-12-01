@@ -64,15 +64,25 @@ private:
         }
     }
 
+    // Hold to talk. The tutor takes turns from the button (push-to-talk), so a press starts
+    // a manual listening turn and the release ends it: "listen start/stop", mode "manual".
+    // A press while the tutor speaks interrupts it and starts the child's turn.
     void InitializeButtons() {
-        talk_button_.OnClick([this]() {
+        talk_button_.OnPressDown([this]() {
             auto& app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateStarting) {
+            const auto state = app.GetDeviceState();
+            if (state == kDeviceStateStarting) {
                 EnterWifiConfigMode();
                 return;
             }
-            app.ToggleChatState();
+            if (state == kDeviceStateActivating) {
+                // Waiting for a guardian to type the claim code: a press must not end that.
+                ESP_LOGI(TAG, "Talk button ignored while waiting to be linked");
+                return;
+            }
+            app.StartListening();
         });
+        talk_button_.OnPressUp([]() { Application::GetInstance().StopListening(); });
     }
 
 public:
