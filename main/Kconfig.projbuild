@@ -987,6 +987,17 @@ config USE_MULTILINE_CHAT_MESSAGE
         When disabled (default), a single-line horizontally scrolling label
         is shown at the bottom of the screen.
 
+config KEEP_LAST_REPLY_ON_IDLE
+    bool "Keep the last reply on screen when returning to idle"
+    default y if BOARD_TYPE_AULE_V0_2
+    default n
+    help
+        When enabled, returning to idle (after "tts stop", or when the talk button
+        is released) leaves the chat messages on screen instead of clearing them,
+        so the assistant's last sentence stays readable until the next one
+        replaces it. For push-to-talk devices whose screen shows the question
+        the child is answering.
+
 choice WAKE_WORD_TYPE
     prompt "Wake Word Implementation Type"
     default WAKE_WORD_DISABLED
