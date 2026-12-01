@@ -557,6 +557,10 @@ void Application::CheckNewVersion() {
                 break;
             } else if (err == ESP_ERR_TIMEOUT) {
                 vTaskDelay(pdMS_TO_TICKS(3000));
+            } else if (err == ESP_ERR_INVALID_STATE) {
+                // Refused: check in again for the current challenge.
+                vTaskDelay(pdMS_TO_TICKS(10000));
+                break;
             } else {
                 vTaskDelay(pdMS_TO_TICKS(10000));
             }
@@ -775,6 +779,7 @@ void Application::ShowActivationCode(const std::string& code, const std::string&
          digit_sound{'6', Lang::Sounds::OGG_6}, digit_sound{'7', Lang::Sounds::OGG_7},
          digit_sound{'8', Lang::Sounds::OGG_8}, digit_sound{'9', Lang::Sounds::OGG_9}}};
 
+    ESP_LOGI(TAG, "Activation code: %s", code.c_str());
     // This sentence uses 9KB of SRAM, so we need to wait for it to finish
     Alert(Lang::Strings::ACTIVATION, message.c_str(), "link", Lang::Sounds::OGG_ACTIVATION);
 
@@ -868,7 +873,13 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
     board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
 
     if (!protocol_->IsAudioChannelOpened()) {
+        if (!EnsureSignedSession()) {
+            SetDeviceState(kDeviceStateIdle);
+            return;
+        }
         if (!protocol_->OpenAudioChannel()) {
+            // A token the bridge did not take is not tried again.
+            ForgetSignedSession();
             // Return to idle so the device is not stuck in the connecting
             // state (not every failure path reports a network error)
             SetDeviceState(kDeviceStateIdle);
@@ -1004,7 +1015,12 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
     board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
 
     if (!protocol_->IsAudioChannelOpened()) {
+        if (!EnsureSignedSession()) {
+            SetDeviceState(kDeviceStateIdle);
+            return;
+        }
         if (!protocol_->OpenAudioChannel()) {
+            ForgetSignedSession();
             // Return to idle so the device is not stuck in the connecting
             // state (not every failure path reports a network error), and
             // wake word detection is re-enabled by the idle state handler.
@@ -1027,6 +1043,81 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
     // (PlaySound here would be cleared by ResetDecoder in EnableVoiceProcessing)
     play_popup_on_listening_ = true;
     SetListeningMode(GetDefaultListeningMode());
+#endif
+}
+
+// Aule's device contract (docs/ota.md, section 7): before the voice channel opens, a linked
+// device asks <ota>/session for a session, signed with its eFuse key, and uses the room token
+// as the WebSocket bearer. The token stays in RAM and is reused to reconnect until the
+// session's length has passed; a channel that will not open with it drops it.
+bool Application::EnsureSignedSession() {
+#if CONFIG_DEVICE_SIGNED_SESSION
+    using device_signing::SessionOutcome;
+    const int64_t now = esp_timer_get_time();
+    if (!session_token_.empty() && now < session_expires_us_) {
+        protocol_->SetSessionToken(session_token_);
+        return true;
+    }
+    ForgetSignedSession();
+
+    const char* message = nullptr;
+    if (now < session_retry_after_us_) {
+        message = Lang::Strings::SESSION_BUSY;
+    } else {
+        Ota ota;
+        auto answer = ota.RequestSession();
+        switch (answer.outcome) {
+            case SessionOutcome::kOpened: {
+                // Stop reusing the token a little before the server ends the session.
+                constexpr int64_t kMarginUs = 5 * 1000 * 1000;
+                session_token_ = std::move(answer.token);
+                session_expires_us_ =
+                    now + static_cast<int64_t>(answer.expires_in_seconds) * 1000 * 1000 - kMarginUs;
+                protocol_->SetSessionToken(session_token_);
+                return true;
+            }
+            case SessionOutcome::kBusy: {
+                constexpr int kDefaultRetrySeconds = 10;
+                const int wait = answer.retry_after_seconds > 0 ? answer.retry_after_seconds
+                                                                : kDefaultRetrySeconds;
+                session_retry_after_us_ = now + static_cast<int64_t>(wait) * 1000 * 1000;
+                message = Lang::Strings::SESSION_BUSY;
+                break;
+            }
+            case SessionOutcome::kNotLinked:
+                message = Lang::Strings::SESSION_NOT_LINKED;
+                break;
+            case SessionOutcome::kNoSessionLeft:
+                message = Lang::Strings::SESSION_NO_TIME_LEFT;
+                break;
+            case SessionOutcome::kRefused:
+            case SessionOutcome::kNotSigned:
+                message = Lang::Strings::SESSION_REFUSED;
+                break;
+            case SessionOutcome::kClockNotSet:
+                message = Lang::Strings::SESSION_CLOCK_NOT_SET;
+                break;
+            case SessionOutcome::kFailed:
+                message = Lang::Strings::SERVER_NOT_CONNECTED;
+                break;
+        }
+    }
+    // The main loop shows it and keeps it through the return to idle, as for a network error.
+    last_error_message_ = message;
+    xEventGroupSetBits(event_group_, MAIN_EVENT_ERROR);
+    return false;
+#else
+    return true;
+#endif
+}
+
+void Application::ForgetSignedSession() {
+#if CONFIG_DEVICE_SIGNED_SESSION
+    session_token_.clear();
+    session_expires_us_ = 0;
+    if (protocol_) {
+        protocol_->SetSessionToken({});
+    }
 #endif
 }
 

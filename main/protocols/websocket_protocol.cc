@@ -79,7 +79,7 @@ void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
 bool WebsocketProtocol::OpenAudioChannel() {
     Settings settings("websocket", false);
     std::string url = settings.GetString("url");
-    std::string token = settings.GetString("token");
+    std::string token = session_token_.empty() ? settings.GetString("token") : session_token_;
     int version = settings.GetInt("version");
     if (version != 0) {
         version_ = version;

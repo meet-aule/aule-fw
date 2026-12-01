@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstring>
+#include <ctime>
 #include <expected>
 #include <system_error>
 #include <vector>
@@ -487,39 +488,37 @@ bool Ota::IsNewVersionAvailable(const std::string& currentVersion, const std::st
     return newer->size() > current->size();
 }
 
+bool Ota::SignWithDeviceKey(const std::string& message, std::string& hmac_hex) {
+#ifdef SOC_HMAC_SUPPORTED
+    // The key is burned into eFuse KEY0 with purpose HMAC_UP: the peripheral can use it,
+    // software cannot read it.
+    uint8_t hmac_result[device_signing::kSignatureBytes];
+    esp_err_t ret = esp_hmac_calculate(HMAC_KEY0, message.data(), message.size(), hmac_result);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "HMAC calculation failed: %s", esp_err_to_name(ret));
+        return false;
+    }
+    hmac_hex = device_signing::HexLower(hmac_result, sizeof(hmac_result));
+    return true;
+#else
+    (void)message;
+    hmac_hex.clear();
+    return false;
+#endif
+}
+
 std::string Ota::GetActivationPayload() {
     if (!has_serial_number_) {
         return "{}";
     }
 
     std::string hmac_hex;
-#ifdef SOC_HMAC_SUPPORTED
-    uint8_t hmac_result[32]; // SHA-256 输出为32字节
-    
-    // 使用Key0计算HMAC
-    esp_err_t ret = esp_hmac_calculate(HMAC_KEY0, (uint8_t*)activation_challenge_.data(), activation_challenge_.size(), hmac_result);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "HMAC calculation failed: %s", esp_err_to_name(ret));
+    if (!SignWithDeviceKey(activation_challenge_, hmac_hex)) {
         return "{}";
     }
 
-    for (size_t i = 0; i < sizeof(hmac_result); i++) {
-        char buffer[3];
-        sprintf(buffer, "%02x", hmac_result[i]);
-        hmac_hex += buffer;
-    }
-#endif
-
-    cJSON *payload = cJSON_CreateObject();
-    cJSON_AddStringToObject(payload, "algorithm", "hmac-sha256");
-    cJSON_AddStringToObject(payload, "serial_number", serial_number_.c_str());
-    cJSON_AddStringToObject(payload, "challenge", activation_challenge_.c_str());
-    cJSON_AddStringToObject(payload, "hmac", hmac_hex.c_str());
-    auto json_str = cJSON_PrintUnformatted(payload);
-    std::string json(json_str);
-    cJSON_free(json_str);
-    cJSON_Delete(payload);
-
+    std::string json =
+        device_signing::ActivationRequestBody(serial_number_, activation_challenge_, hmac_hex);
     ESP_LOGI(TAG, "Activation payload: %s", json.c_str());
     return json;
 }
@@ -535,11 +534,7 @@ esp_err_t Ota::Activate() {
         ESP_LOGE(TAG, "Activation URL is not properly set");
         return ESP_ERR_INVALID_ARG;
     }
-    if (url.back() != '/') {
-        url += "/activate";
-    } else {
-        url += "activate";
-    }
+    url = device_signing::RouteUrl(url, "activate");
 
     auto http = SetupHttp();
 
@@ -559,6 +554,12 @@ esp_err_t Ota::Activate() {
     if (*status_code == 202) {
         return ESP_ERR_TIMEOUT;
     }
+    if (*status_code == 403) {
+        // Unknown serial, wrong key, or a challenge that is no longer current: only a new
+        // check-in (with a new challenge) can change that.
+        ESP_LOGE(TAG, "Activation refused (403)");
+        return ESP_ERR_INVALID_STATE;
+    }
     if (*status_code != 200) {
         ESP_LOGE(TAG, "Failed to activate, code: %d, body: %s", *status_code, http->ReadAll().c_str());
         return ESP_FAIL;
@@ -566,4 +567,60 @@ esp_err_t Ota::Activate() {
 
     ESP_LOGI(TAG, "Activation successful");
     return ESP_OK;
+}
+
+device_signing::SessionAnswer Ota::RequestSession() {
+    using device_signing::SessionOutcome;
+    device_signing::SessionAnswer answer;
+
+    if (!has_serial_number_) {
+        ESP_LOGE(TAG, "No serial number in eFuse: cannot sign a session request");
+        answer.outcome = SessionOutcome::kNotSigned;
+        return answer;
+    }
+    const int64_t clock = static_cast<int64_t>(time(nullptr));
+    if (clock < device_signing::kEarliestPlausibleUnixSeconds) {
+        ESP_LOGE(TAG, "Clock not set by a check-in: cannot sign a session request");
+        answer.outcome = SessionOutcome::kClockNotSet;
+        return answer;
+    }
+    // Each timestamp works once at the platform; two presses within a second must differ.
+    static int64_t last_signed = 0;
+    const int64_t timestamp = device_signing::NextTimestamp(clock, last_signed);
+
+    std::string hmac_hex;
+    if (!SignWithDeviceKey(device_signing::SessionMessage(serial_number_, timestamp), hmac_hex)) {
+        answer.outcome = SessionOutcome::kNotSigned;
+        return answer;
+    }
+    last_signed = timestamp;
+
+    const std::string check_in_url = GetCheckVersionUrl();
+    if (check_in_url.empty() || !wifi_config::IsValidOtaUrl(check_in_url)) {
+        ESP_LOGE(TAG, "Session URL is not properly set");
+        return answer;
+    }
+    const std::string url = device_signing::RouteUrl(check_in_url, "session");
+
+    auto http = SetupHttp();
+    http->SetContent(device_signing::SessionRequestBody(serial_number_, timestamp, hmac_hex));
+    if (auto opened = http->Open("POST", url); !opened) {
+        ESP_LOGE(TAG, "Failed to open HTTP connection: %s", opened.error().ToString().c_str());
+        return answer;
+    }
+    auto status_code = http->GetStatusCode();
+    if (!status_code) {
+        ESP_LOGE(TAG, "Failed to read HTTP status: %s", status_code.error().ToString().c_str());
+        http->Close();
+        return answer;
+    }
+    const std::string retry_after = http->GetResponseHeader("Retry-After");
+    std::string body = http->ReadAll();
+    http->Close();
+
+    answer = device_signing::ParseSessionAnswer(*status_code, body, retry_after);
+    // The body holds the room token: never log it.
+    ESP_LOGI(TAG, "Session request: status %d, outcome %d", *status_code,
+             static_cast<int>(answer.outcome));
+    return answer;
 }

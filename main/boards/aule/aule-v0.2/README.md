@@ -16,19 +16,23 @@ The microphone and reference gains in `config.h` are starting values from the bo
 
 ## Server
 
-The default firmware update endpoint is `https://ota.meetaule.com/ota/`.
-It serves the Aule v0.2 application over HTTPS, only when the board matches and
-the published version is newer. It does not force downgrades. This public
-firmware service does not activate a device, link it to a child, or provide a
-voice transport; those remain separate from OTA. The Aule variant overrides
-xiaozhi's default cloud and does not fall back to it.
+The default OTA URL is `https://device.meetaule.com/ota/`, Aule's device endpoint. Check-in
+there sets the clock, offers newer firmware for this board, and, for a provisioned board (serial
+in eFuse `USER_DATA`, key in `KEY0` with purpose `HMAC_UP`), gives the claim code a guardian types
+in the family app. Once linked, the board signs a request to `/ota/session` for each session and
+uses the room token as its WebSocket bearer (`CONFIG_DEVICE_SIGNED_SESSION`, see
+[docs/ota.md](../../../../docs/ota.md), section 7). The variant overrides xiaozhi's default cloud
+and does not fall back to it.
+
+Until the e-ink driver exists, the claim code appears in the serial log as
+`Activation code: XXXXXX`, and the status LED blinks green while the board waits to be linked.
 
 For a self-hosted service, set `CONFIG_OTA_URL` in this variant's `config.json` before running
 `scripts/build.py`; that file supplies the board's build defaults. When using
 ESP-IDF directly, the setting is in menuconfig under *Xiaozhi Assistant →
 Default OTA URL*. Use the verified HTTPS address of your own deployment; the
-browser tutor URL is not an OTA API. The public updater lives in
-[aule-sw/infra/edge](https://github.com/meet-aule/aule-sw/tree/main/infra/edge).
+browser tutor URL is not an OTA API. The device routes are served by
+[aule-sw](https://github.com/meet-aule/aule-sw) (`apps/platform`, `contracts/device`).
 
 Use the release's `aule-v0.2-X.Y.Z.ota.bin` for OTA. The `.bin` without `.ota`
 is a full USB flash image for offset 0x0 and must never be offered as an OTA

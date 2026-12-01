@@ -6,7 +6,8 @@
         {
             "name": "aule-v0.2",
             "sdkconfig_append": [
-                "CONFIG_OTA_URL=\"https://ota.meetaule.com/ota/\""
+                "CONFIG_OTA_URL=\"https://device.meetaule.com/ota/\"",
+                "CONFIG_DEVICE_SIGNED_SESSION=y"
             ]
         }
     ]

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct AudioStreamPacket {
@@ -72,6 +73,11 @@ public:
     virtual void SendAbortSpeaking(AbortReason reason);
     virtual void SendMcpMessage(const std::string& message);
 
+    // A bearer for the next OpenAudioChannel, used instead of the saved one and held in RAM
+    // only: the room token of an Aule signed session. Empty means the saved settings.
+    // Only the WebSocket transport uses it.
+    void SetSessionToken(std::string token) { session_token_ = std::move(token); }
+
 protected:
     std::function<void(const cJSON* root)> on_incoming_json_;
     std::function<void(std::unique_ptr<AudioStreamPacket> packet)> on_incoming_audio_;
@@ -85,6 +91,7 @@ protected:
     int server_frame_duration_ = 60;
     bool error_occurred_ = false;
     std::string session_id_;
+    std::string session_token_;
     std::chrono::time_point<std::chrono::steady_clock> last_incoming_time_;
 
     virtual bool SendText(const std::string& text) = 0;

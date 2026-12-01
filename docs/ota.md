@@ -339,3 +339,40 @@ Test query, no-update/update, MQTT/WebSocket selection, v1/v2 activation and pen
 retries, cached credentials and rollback against a test service and actual hardware.
 Source owners: [HTTP/activation/download](../main/ota.cc), [startup](../main/application.cc),
 [request information](../main/boards/common/board.cc).
+
+## 7. Aule signed sessions
+
+With `CONFIG_DEVICE_SIGNED_SESSION` (the `aule-v0.2` board turns it on), the firmware speaks
+Aule's device contract (meet-aule/aule-sw `contracts/device`). Check-in and activation are the v2
+flow above; the server always sends `timezone_offset: 0`, because the clock it sets is the one the
+device signs with. A linked device gets `websocket` (`url`, an empty `token`, `version: 1`).
+
+Before the voice channel opens, the device asks for a session:
+
+```http
+POST <OTA URL>session
+{"serial_number":"AULE-0001","timestamp":1796112000,"hmac":"<64 lowercase hex>"}
+```
+
+`hmac` is HMAC-SHA256 of `session:<serial_number>:<timestamp>` under eFuse `HMAC_KEY0`, computed by
+the HMAC peripheral. `timestamp` is Unix seconds from the clock check-in set, and always greater
+than the last one the device signed. The answer's `token` (a LiveKit room token) becomes the
+WebSocket bearer, `Authorization: Bearer <token>`. It is kept in RAM only, never logged or saved,
+and reused to reconnect until `expiresInSeconds` has passed; a channel that does not open with it
+drops it, and the next press asks for a new session.
+
+| Status | Device |
+|---|---|
+| 201 | Opens the WebSocket with the token. |
+| 403 | "Could not start a session on this device": unknown serial, wrong key, clock off, reused timestamp, or missing consents. |
+| 409 | "Not linked to a child yet, or a session is already open." |
+| 402 | "No sessions left in the family's plan." |
+| 503, 429 | "Busy, try again in a moment"; no new request before `Retry-After` (10 s without it). |
+| other | "Unable to connect to service". |
+
+Activation answers 403 when the signature or challenge is not accepted; the device then checks in
+again for the current challenge. While the board has no screen, the code is in the serial log
+(`Activation code: K7MPQ2`) and the status LED blinks green.
+
+`scripts/tests/test_device_signing.py` reproduces the contract's example signatures and request
+bodies byte for byte with the published test key (`00 01 .. 1f`).
